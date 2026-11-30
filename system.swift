@@ -264,15 +264,15 @@ final class DockGuard {
 // MARK: - OpenDisplay link
 
 /// OpenDisplay's Mac app is what turns the phone into a screen. After a reboot it does not always start, and it
-/// can get stuck (running, phone plugged in, no screen). This starts it when it isn't running and restarts it
-/// when the phone is on USB but no phone screen shows up for a while.
+/// can get stuck (running, phone plugged in, no screen). This starts it when it isn't running, restarts it when
+/// it has gone quiet with the phone on USB, and reports what OpenDisplay is waiting for (its own log says).
 final class PhoneLink {
     static let bundleIDs = ["com.peetzweg.opensidecar.mac", "com.peetzweg.opendisplay.mac"]
     var hasScreen: () -> Bool = { false }
     var onChange: (() -> Void)?
     var autoRestart = true
 
-    private(set) var state = "unknown"          // connected | starting | waiting | restarting | notInstalled
+    private(set) var state = "unknown"          // connected | starting | waiting | openApp | usbFailed | restarting | notInstalled
     private var missingSince: TimeInterval?
     private var lastRestart: TimeInterval = 0
     private var restartsThisPlug = 0
@@ -304,6 +304,28 @@ final class PhoneLink {
         return found
     }
 
+    /// What OpenDisplay itself says, from its log (~/Library/Logs/OpenDisplay/opendisplay.log): the last status
+    /// line, how many USB dials failed recently, and how long ago it last wrote anything.
+    struct ODLog { var status = ""; var usbFails = 0; var idle: TimeInterval = .infinity }
+    static func readLog() -> ODLog {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/OpenDisplay/opendisplay.log")
+        var r = ODLog()
+        guard let h = try? FileHandle(forReadingFrom: url) else { return r }
+        defer { try? h.close() }
+        if let mod = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date {
+            r.idle = Date().timeIntervalSince(mod)
+        }
+        let size = (try? h.seekToEnd()) ?? 0
+        try? h.seek(toOffset: size > 12_000 ? size - 12_000 : 0)
+        let lines = String(decoding: h.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n").suffix(60)
+        for l in lines {
+            if let i = l.range(of: "]: ", options: .backwards), l.contains("status[") { r.status = String(l[i.upperBound...]) }
+            if l.contains("usb dial failed") { r.usbFails += 1 }
+            if l.contains("Connected to") || l.contains("virtual display created") { r.usbFails = 0 }
+        }
+        return r
+    }
+
     func tick() {
         let now = ProcessInfo.processInfo.systemUptime
         let old = state
@@ -317,13 +339,19 @@ final class PhoneLink {
             state = "starting"; missingSince = now; return
         }
         if missingSince == nil { missingSince = now }
-        state = "waiting"
-        // Phone plugged in, OpenDisplay running, still no screen after 45 s: OpenDisplay is stuck. Restart it,
-        // at most 3 times per plug-in and not more than once every 2 minutes.
-        guard autoRestart, usb, now - (missingSince ?? now) > 45, now - lastRestart > 120, restartsThisPlug < 3,
-              now - lastLaunch > 45 else { return }
+        let log = PhoneLink.readLog()
+        // Tell the user what OpenDisplay is stuck on instead of a generic "waiting".
+        if log.usbFails >= 2 && usb { state = "usbFailed" }                       // the cable link itself fails
+        else if log.status.contains("open the OpenDisplay app") { state = "openApp" } // app closed on the phone
+        else { state = "waiting" }
+        // Restart OpenDisplay only when it looks stuck: phone on USB, no screen for 60 s, and OpenDisplay has
+        // written nothing for 2 min (a USB dial can take 1–2 min; restarting in the middle of it breaks it).
+        // A failing cable isn't fixed by a restart. At most twice per plug-in, 5 min apart.
+        guard autoRestart, usb, state == "waiting", log.idle > 120, now - (missingSince ?? now) > 60,
+              now - lastRestart > 300, restartsThisPlug < 2, now - lastLaunch > 60 else { return }
         lastRestart = now; restartsThisPlug += 1; missingSince = now
         state = "restarting"
+        deckLog("phone link: OpenDisplay idle for \(Int(log.idle)) s with the phone on USB; restarting it")
         app.terminate()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
             if let still = self.running, !still.isTerminated { still.forceTerminate() }
