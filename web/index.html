@@ -462,7 +462,8 @@ window.deck = {
 };
 /* ── Mac-side status (from the native shell every few seconds when it changes) ── */
 const PHONE = { connected: ["Conectado", "ok"], starting: ["Abriendo OpenDisplay…", ""], waiting: ["Esperando al iPhone", "bad"],
-  restarting: ["Reiniciando OpenDisplay…", ""], notInstalled: ["OpenDisplay no está instalado", "bad"], unknown: ["…", ""] };
+  restarting: ["Reiniciando OpenDisplay…", ""], openApp: ["Abre OpenDisplay en el iPhone", "bad"],
+  usbFailed: ["El cable no responde", "bad"], notInstalled: ["OpenDisplay no está instalado", "bad"], unknown: ["…", ""] };
 const DOCK = { on: ["Protegido", "ok"], off: ["Desactivado", ""], needsPermission: ["Falta permiso", "bad"], error: ["Error", "bad"] };
 function sysHTML() {
   const st = S.sys; if (!st) return "";
@@ -487,6 +488,9 @@ function paintSys() {
   if (off) {
     const steps = st.phone === "notInstalled"
       ? ["Instala OpenDisplay en el Mac (brew install --cask opendisplay) y en el iPhone."]
+      : st.phone === "openApp" ? ["El Mac ve el iPhone por el cable, pero la app OpenDisplay no está abierta en él.", "Desbloquea el iPhone y abre OpenDisplay."]
+      : st.phone === "usbFailed" ? ["El Mac ve el iPhone pero la conexión por cable falla (no es cosa de Orca).",
+          "Desbloquea el iPhone, desenchufa el cable y vuelve a enchufarlo. Si sigue igual, prueba otro cable o puerto, o quita el cable para conectar por Wi-Fi."]
       : ["Conecta el iPhone por cable y abre la app OpenDisplay en él.",
          st.phone === "restarting" ? "Reiniciando OpenDisplay en el Mac…" : st.phone === "starting" ? "Abriendo OpenDisplay en el Mac…"
            : "OpenDisplay del Mac ya está abierto; si el iPhone está enchufado y en 45 s no aparece, se reinicia solo."];
